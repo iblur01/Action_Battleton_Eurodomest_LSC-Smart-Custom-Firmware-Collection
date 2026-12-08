@@ -1,0 +1,16 @@
+# Variante "garder le Wi-Fi deja enregistre" : aucun identifiant Wi-Fi compile.
+# ESPHome reprend alors le SSID/mot de passe stockes dans la lampe (portail captif / improv).
+# Cle API distincte : autre installation Home Assistant. Nom = celui de la lampe (d708d0).
+packages:
+  base: !include floor-lamp.yaml
+
+substitutions:
+  device_name: lsc-3221699-d708d0
+
+wifi:
+  ssid: !remove
+  password: !remove
+
+api:
+  encryption:
+    key: !secret api_key_2

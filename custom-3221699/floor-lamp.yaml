@@ -1,0 +1,346 @@
+# LSC Smart Connect Floor Lamp (Action 3221699) - BK7238 / Tuya T1-U-HL
+# Deux entites light : "Pied" (RGB+W) et "Barre" (LED adressables).
+# GPIO : issus du demontage Elektroda (OpenBeken), a valider sur la lampe.
+
+substitutions:
+  device_name: lsc-3221699-d721b5   # meme nom que le firmware actuel (mDNS / appareil HA)
+  num_leds: "96"                    # 3 tubes x 32 (Elektroda dit aussi 97 : a verifier)
+  pwm_inverted: "false"             # passer a "true" si 100 % = eteint
+
+esphome:
+  name: ${device_name}
+  friendly_name: Lampadaire
+  includes:
+    - bar_effects.h
+  comment: "LSC Floor Lamp 3221699 - firmware personnalise"
+
+bk72xx:
+  board: generic-bk7238-tuya        # bootloader Tuya : meme carte que le firmware installe
+
+logger:
+  level: INFO
+
+api:
+  encryption:
+    key: !secret api_key
+
+# Pas de mise a jour automatique : seule l'OTA manuelle ci-dessous.
+ota:
+  - platform: esphome
+    password: !secret ota_password
+  - platform: web_server
+
+safe_mode:                          # boutons Mode sans echec ; recuperation apres boucles de reboot
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:                               # point d'acces de secours
+    ssid: "Lampadaire-3221699"
+    password: !secret ap_password
+
+captive_portal:
+
+web_server:
+  port: 80
+  version: 2
+  ota: false                        # l'OTA passe par la plateforme web_server ci-dessus
+
+# ---------------------------------------------------------------- Pied (RGBW)
+output:
+  - platform: libretiny_pwm
+    id: pwm_r
+    pin: P8
+    inverted: ${pwm_inverted}
+  - platform: libretiny_pwm
+    id: pwm_g
+    pin: P24
+    inverted: ${pwm_inverted}
+  - platform: libretiny_pwm
+    id: pwm_b
+    pin: P9
+    inverted: ${pwm_inverted}
+  - platform: libretiny_pwm
+    id: pwm_w                       # canal blanc unique (pas de CCT)
+    pin: P26
+    inverted: ${pwm_inverted}
+
+light:
+  - platform: rgbw
+    name: Pied
+    id: pied
+    red: pwm_r
+    green: pwm_g
+    blue: pwm_b
+    white: pwm_w
+    color_interlock: false          # RGB + blanc simultanes
+    restore_mode: RESTORE_DEFAULT_OFF
+    default_transition_length: 300ms
+    icon: mdi:lamps
+    on_state:
+      - lambda: bar::on_pied_state(id(pied));
+    effects:
+      - lambda:
+          name: "Respiration"
+          update_interval: 30ms
+          lambda: |-
+            // Suit la couleur choisie (capturee au lancement, mise a jour si on la change).
+            if (initial_run) bar::grab(id(pied), bar::pied_base);
+            float r = bar::pied_base[0], g = bar::pied_base[1], b = bar::pied_base[2], w = bar::pied_base[3];
+            bar::tick(bar::pied_clk, id(bar_speed).state);
+            float f = 0.04f + 0.96f * (0.5f - 0.5f * cosf(6.2831853f * bar::pied_clk.ph));
+            bar::pied_apply(id(pied), r * f, g * f, b * f, w * f);
+      - lambda:
+          name: "Bougie"
+          update_interval: 40ms
+          lambda: |-
+            static float fl = 0.5f;
+            bar::tick(bar::pied_clk, id(bar_speed).state);
+            fl += (esphome::random_float() - fl) * fminf(1.0f, bar::pied_clk.dt * (3.0f + 8.0f * id(bar_speed).state / 100.0f));
+            float f = 0.6f + 0.4f * fl;
+            bar::pied_apply(id(pied), f, 0.3f * f, 0.03f * f, 0.25f * f);
+      - lambda:
+          name: "Cheminée"
+          update_interval: 40ms
+          lambda: |-
+            static float fl = 0;
+            bar::tick(bar::pied_clk, id(bar_speed).state);
+            if (esphome::random_float() < bar::events(id(bar_speed).state) * bar::pied_clk.dt * 3.0f) fl = 1.0f;
+            fl *= bar::decay(bar::pied_clk.dt, 0.5f);
+            float t = 0.35f + 0.12f * sinf(6.2831853f * bar::pied_clk.ph * 3.0f) + 0.4f * fl;
+            bar::pied_color(id(pied), bar::heat_color(t), 0.0f);
+      - lambda:
+          name: "Arc-en-ciel lent"
+          update_interval: 40ms
+          lambda: |-
+            bar::tick(bar::pied_clk, id(bar_speed).state);
+            bar::pied_color(id(pied), bar::hsv(bar::pied_clk.ph, 1.0f, 1.0f), 0.0f);
+      - lambda:
+          name: "Coucher de soleil"
+          update_interval: 50ms
+          lambda: |-
+            bar::tick(bar::pied_clk, id(bar_speed).state);
+            float q = 0.5f - 0.5f * cosf(6.2831853f * bar::pied_clk.ph);
+            bar::pied_color(id(pied), bar::sunset(q), 0.3f * (1.0f - q) * (1.0f - q));
+
+  # ------------------------------------------------------------ Barre (adressable)
+  - platform: beken_spi_led_strip
+    name: Barre
+    id: barre
+    pin: 16
+    num_leds: ${num_leds}
+    chipset: SM16703
+    channel_colors: GRB
+    restore_mode: RESTORE_DEFAULT_OFF
+    default_transition_length: 300ms
+    icon: mdi:led-strip-variant
+    on_state:
+      - lambda: bar::on_bar_state(id(barre));
+    effects:
+      - addressable_lambda:
+          name: "Palette statique"
+          update_interval: 100ms
+          lambda: |-
+            // Mode + couleurs choisis dans les entites auxiliaires ; luminosite = celle de la lumiere.
+            int n = it.size();
+            size_t mode = id(bar_mode).active_index().value_or(0);
+            Color c1 = bar::named(id(bar_c1).active_index().value_or(0));
+            Color c2 = bar::named(id(bar_c2).active_index().value_or(1));
+            Color c3 = bar::named(id(bar_c3).active_index().value_or(2));
+            for (int i = 0; i < n; i++) {
+              Color c;
+              if (mode == 0) c = c1;
+              else if (mode == 1) {
+                float p = n > 1 ? (float) i / (n - 1) : 0;
+                c = p < 0.5f ? bar::lerp(c1, c2, p * 2) : bar::lerp(c2, c3, (p - 0.5f) * 2);
+              } else c = i < n / 3 ? c1 : (i < 2 * n / 3 ? c2 : c3);
+              it[i] = c;
+            }
+      - addressable_lambda:
+          name: "Arc-en-ciel"
+          update_interval: 30ms
+          lambda: |-
+            bar::tick(bar::bar_clk, id(bar_speed).state);
+            int n = it.size();
+            for (int i = 0; i < n; i++) {
+              float h = bar::bar_clk.ph + (float) i / n;
+              it[i] = bar::hsv(h - floorf(h), 1.0f, 1.0f);
+            }
+      - addressable_lambda:
+          name: "Vague"
+          update_interval: 30ms
+          lambda: |-
+            bar::tick(bar::bar_clk, id(bar_speed).state);
+            int n = it.size();
+            for (int i = 0; i < n; i++) {
+              float f = 0.5f + 0.5f * sinf(6.2831853f * ((float) i / n * 2 - bar::bar_clk.ph));
+              it[i] = bar::scale(current_color, 0.05f + 0.95f * f);
+            }
+      - addressable_lambda:
+          name: "Respiration"
+          update_interval: 30ms
+          lambda: |-
+            bar::tick(bar::bar_clk, id(bar_speed).state);
+            float f = 0.5f - 0.5f * cosf(6.2831853f * bar::bar_clk.ph);
+            it.all() = bar::scale(current_color, 0.04f + 0.96f * f);
+      - addressable_lambda:
+          name: "Coucher de soleil"
+          update_interval: 50ms
+          lambda: |-
+            bar::tick(bar::bar_clk, id(bar_speed).state);
+            int n = it.size();
+            float shift = 0.3f * (0.5f - 0.5f * cosf(6.2831853f * bar::bar_clk.ph));
+            for (int i = 0; i < n; i++)
+              it[i] = bar::sunset((float) i / (n > 1 ? n - 1 : 1) * 0.7f + shift);
+      - addressable_lambda:
+          name: "Feu"
+          update_interval: 25ms
+          lambda: |-
+            bar::tick(bar::bar_clk, id(bar_speed).state);
+            bar::fire(it, bar::bar_clk, id(bar_speed).state, 55, 120, false);
+      - addressable_lambda:
+          name: "Cheminée"
+          update_interval: 40ms
+          lambda: |-
+            bar::tick(bar::bar_clk, id(bar_speed).state);
+            bar::fireplace(it, bar::bar_clk, id(bar_speed).state, 1.0f);
+      - addressable_lambda:
+          name: "Bougie"
+          update_interval: 40ms
+          lambda: |-
+            bar::tick(bar::bar_clk, id(bar_speed).state);
+            bar::candle(it, bar::bar_clk, id(bar_speed).state);
+      - addressable_lambda:
+          name: "Feu de camp"
+          update_interval: 25ms
+          lambda: |-
+            bar::tick(bar::bar_clk, id(bar_speed).state);
+            bar::fire(it, bar::bar_clk, id(bar_speed).state, 30, 150, true);
+      - addressable_lambda:
+          name: "Lave"
+          update_interval: 40ms
+          lambda: |-
+            bar::tick(bar::bar_clk, id(bar_speed).state);
+            bar::lava(it, bar::bar_clk);
+      - addressable_lambda:
+          name: "Braises mourantes"
+          update_interval: 40ms
+          lambda: |-
+            bar::tick(bar::bar_clk, id(bar_speed).state);
+            bar::fireplace(it, bar::bar_clk, id(bar_speed).state, bar::dying(bar::bar_clk.ph));
+      - addressable_lambda:
+          name: "Météores"
+          update_interval: 25ms
+          lambda: |-
+            bar::tick(bar::bar_clk, id(bar_speed).state);
+            bar::meteors(it, bar::bar_clk, current_color);
+      - addressable_lambda:
+          name: "Scanner"
+          update_interval: 20ms
+          lambda: |-
+            bar::tick(bar::bar_clk, id(bar_speed).state);
+            bar::scanner(it, bar::bar_clk, current_color);
+      - addressable_lambda:
+          name: "Scintillement"
+          update_interval: 30ms
+          lambda: |-
+            bar::tick(bar::bar_clk, id(bar_speed).state);
+            bar::twinkle(it, bar::bar_clk, id(bar_speed).state, current_color);
+      - addressable_lambda:
+          name: "Pluie (Matrix)"
+          update_interval: 25ms
+          lambda: |-
+            bar::tick(bar::bar_clk, id(bar_speed).state);
+            bar::matrix(it, bar::bar_clk);
+      - addressable_lambda:
+          name: "Feux d'artifice"
+          update_interval: 30ms
+          lambda: |-
+            bar::tick(bar::bar_clk, id(bar_speed).state);
+            bar::fireworks(it, bar::bar_clk, id(bar_speed).state);
+
+# ---------------------------------------------- Entites auxiliaires de la barre
+number:
+  - platform: template
+    name: "Vitesse des effets"
+    id: bar_speed
+    min_value: 1
+    max_value: 100
+    step: 1
+    initial_value: 30
+    optimistic: true
+    restore_value: true
+    mode: slider
+    entity_category: config
+
+select:
+  - platform: template
+    name: "Barre - Mode palette"
+    id: bar_mode
+    options: ["Uniforme", "Dégradé", "Zones"]
+    initial_option: "Uniforme"
+    optimistic: true
+    restore_value: true
+    entity_category: config
+  - platform: template
+    name: "Barre - Couleur 1"
+    id: bar_c1
+    options: &bar_colors
+      ["Blanc chaud", "Blanc", "Rouge", "Orange", "Jaune", "Vert citron", "Vert", "Turquoise",
+       "Cyan", "Bleu ciel", "Bleu", "Violet", "Magenta", "Rose", "Rouge profond", "Éteint"]
+    initial_option: "Blanc chaud"
+    optimistic: true
+    restore_value: true
+    entity_category: config
+  - platform: template
+    name: "Barre - Couleur 2"
+    id: bar_c2
+    options: *bar_colors
+    initial_option: "Blanc"
+    optimistic: true
+    restore_value: true
+    entity_category: config
+  - platform: template
+    name: "Barre - Couleur 3"
+    id: bar_c3
+    options: *bar_colors
+    initial_option: "Rouge"
+    optimistic: true
+    restore_value: true
+    entity_category: config
+
+# -------------------------------------------------------------- Divers
+sensor:
+  - platform: wifi_signal          # une seule version : en %
+    name: "Signal Wi-Fi"
+    update_interval: 60s
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    filters:
+      - lambda: return min(100.0f, max(0.0f, 2.0f * (x + 100.0f)));
+    entity_category: diagnostic
+
+text_sensor:
+  - platform: wifi_info
+    ip_address:
+      name: "Adresse IP"
+      entity_category: diagnostic
+
+button:
+  - platform: restart
+    name: "Redémarrer"
+    entity_category: config
+  - platform: safe_mode
+    name: "Mode sans échec"
+    entity_category: diagnostic
+
+# Telecommande IR : recepteur seulement (codes non releves, aucune action definie).
+# Les codes apparaissent dans les logs a l'appui d'une touche.
+remote_receiver:
+  pin:
+    number: P23
+    inverted: true
+    mode: INPUT_PULLUP
+  dump: all
+  buffer_size: 1kB
+# Micro / mode musique : GPIO inconnu, non implemente.
